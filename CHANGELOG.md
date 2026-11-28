@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — fix/reliable-rc-reconnect
+## 0.2.0 — 2026-11-28
 
 - New **supervisor mode**: one LaunchAgent supervises every `claude rc` /
   `claude remote-control` you start normally, in any project (`lib/rcsup.py`).

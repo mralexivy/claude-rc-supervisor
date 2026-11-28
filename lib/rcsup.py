@@ -860,6 +860,16 @@ def shell_add(path, shim_dir):
 def cmd_install(args):
     prefix = HOME + '/.local/share/claude-rc-keepalive'
     sh, lib = prefix + '/shim', prefix + '/lib'
+    if '--dry-run' not in args:
+        if subprocess.run(['xcode-select', '-p'], capture_output=True).returncode:
+            sys.stderr.write('python3 needs the Command Line Tools: run `xcode-select --install`, then install again.\n')
+            return 1
+        if not find_real(sh):
+            sys.stderr.write('Claude Code not found on PATH (tried Homebrew, ~/.local/bin, npm). Install it first.\n')
+            return 1
+        if not (jload(HOME + '/.claude.json') or {}).get('remoteDialogSeen'):
+            print('Note: run `claude remote-control` once in a terminal and answer y, then stop it. '
+                  'A background service cannot answer that prompt. (Folders must also be trusted: run `claude` there once.)')
     path = ':'.join(p for p in os.environ.get('PATH', '').split(':') if p.startswith('/') and os.path.realpath(p) != os.path.realpath(sh))
     py = '/usr/bin/python3'
     plist = {'Label': LABEL, 'ProgramArguments': [py, lib + '/rcsup.py', 'daemon'],

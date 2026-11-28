@@ -1,41 +1,48 @@
 # claude-rc-supervisor
 
-A fork of [VTAkbay/claude-rc-keepalive](https://github.com/VTAkbay/claude-rc-keepalive)
-(MIT; original attribution kept) that adds a **supervisor**: one LaunchAgent that keeps
-every `claude rc` you start normally alive, in any project. The original fixed-folder
-services are still included, see [Fixed-folder mode](#fixed-folder-mode-three-launchagents).
+Keep your `claude rc` / `claude remote-control` servers running on a Mac so the
+sessions you drive from the Claude app (iPhone, claude.ai/code) **stay attached**,
+through network drops, closed terminals, crashes, Claude Code updates and reboots.
+Without help, a background Remote Control server loses its sessions in a few common
+situations and the app shows *"Can't reach MacBook"* or *"Remote Control
+disconnected"* forever, or lists the machine twice.
 
-Keep `claude remote-control` running on a Mac so the sessions you drive from the
-Claude app (iPhone, claude.ai/code) **stay attached** — through network drops,
-Claude Code updates, restarts and reboots.
-
-Out of the box, a background `claude remote-control` loses your sessions in a few
-common situations. The app then shows *"Can't reach MacBook"* or *"Remote Control
-disconnected"* forever, or the machine appears twice in the environment picker.
-This project is a set of small launchd services that prevent that, and repair it
-automatically when it happens anyway.
+**Supervisor mode** is one LaunchAgent that supervises every `claude rc` you start
+normally, in any project. The older **[fixed-folder mode](#fixed-folder-mode-three-launchagents)**
+(three LaunchAgents for one folder) is still included. Based on the MIT-licensed
+`claude-rc-keepalive` by VTAkbay; see [License](#license).
 
 > **Status: unofficial stopgap, not affiliated with or endorsed by Anthropic.**
 > It relies on how Claude Code's remote control behaves (files, timeouts, server
 > responses), as described in the
-> [Remote Control docs](https://code.claude.com/docs/en/remote-control), shown in
-> Claude Code's own logs, and verified by breaking it on purpose (see
-> [Testing](#testing)). Parts of that are not a stable interface, so any Claude
+> [Remote Control docs](https://code.claude.com/docs/en/remote-control) and shown in
+> Claude Code's own logs. Parts of that are not a stable interface, so any Claude
 > Code release can change it. See [Tested with](#tested-with).
 
 ## Supervisor mode: keep every `claude rc` you start alive, in any project
 
-**Quick start** (nothing else to configure):
+### Requirements
+
+- macOS, and Claude Code installed (native, Homebrew Cask or npm).
+- Command Line Tools for `python3`: `xcode-select --install` (install checks this).
+- Remote Control enabled once: run `claude remote-control` in a terminal, answer `y`,
+  then stop it. A background service cannot answer that prompt.
+- Each project folder trusted once: run `claude` there and accept the prompt.
+
+### Quick start
 
 ```sh
-git clone https://github.com/mralexivy/claude-rc-supervisor && cd claude-rc-supervisor
-git checkout fix/reliable-rc-reconnect    # until it is merged into main
-./claude-rc-supervisor install     # starts the daemon, puts the shim first on PATH (zsh + bash)
-exec $SHELL -l                     # or open a new terminal
-claude rc --chrome --name "Reelstrip"   # use claude exactly as before
-claude-rc-supervisor list          # see what is supervised; also: stop <project>, restart <project>
+brew install mralexivy/tap/claude-rc-supervisor
+claude-rc-supervisor install            # starts the daemon, puts the shim first on PATH (zsh + bash)
+exec $SHELL -l                          # or open a new terminal
+claude rc --chrome --name "Reelstrip"   # use claude exactly as before, in any project
+claude-rc-supervisor list               # what is supervised
 ```
 
+Undo it any time with `claude-rc-supervisor uninstall` (servers keep running).
+After `brew upgrade claude-rc-supervisor`, run `claude-rc-supervisor install` again to
+load the new version (running servers are not interrupted). Without Homebrew:
+`git clone https://github.com/mralexivy/claude-rc-supervisor && cd claude-rc-supervisor && ./claude-rc-supervisor install`.
 
 One LaunchAgent watches every `claude rc` / `claude remote-control` you launch the
 normal way, with your own options, in any folder. It works with the native
@@ -65,14 +72,10 @@ restarts it if it had itself observed a network outage that explains a give-up.
 Otherwise it is listed as stopped. Nothing is ever started through a shell
 string; every launch is an argv list.
 
-### Install, start, status, stop, uninstall
+### Commands
 
 ```sh
-./claude-rc-supervisor install        # from a clone: starts the daemon, adds the shim to PATH (zsh + bash)
-exec $SHELL -l                        # or open a new terminal; then `which claude` shows .../shim/claude
-
-claude rc --chrome --name "Reelstrip" # unchanged: run it in your project as always
-
+claude-rc-supervisor install                # start, and put the shim on PATH (see Quick start)
 claude-rc-supervisor list             # status: state, pid, retries, notes, log path per project
 claude-rc-supervisor list --json
 claude-rc-supervisor logs -f travel-app     # recovered servers log here
@@ -82,7 +85,6 @@ claude-rc-supervisor uninstall [--purge]    # servers keep running; --purge dele
 ```
 
 After install, `claude-rc-supervisor` is on your PATH (it lives next to the shim).
-`claude-rc-keepalive supervisor <command>` is the same thing through the original entry command.
 `<project>` is the folder path, its name (`travel-app`) or the id shown by `list`.
 `install` appends a small marked block (`# >>> claude-rc-keepalive shim >>>`) to
 `~/.zshrc` and to your existing bash files (`~/.bash_profile`, `~/.bashrc`; it
@@ -92,7 +94,8 @@ file alone; `uninstall` removes exactly that block. `.zshrc` is used instead of
 `/opt/homebrew/bin` ahead of the shim. Use `install --no-shell` to skip it and put
 `~/.local/share/claude-rc-keepalive/shim` first on PATH yourself. Other shells
 (fish, ...) are not edited. `install --dry-run` prints the LaunchAgent and the
-block without changing anything. 
+block without changing anything.
+
 ### What it does
 
 | Situation | Behaviour |
@@ -131,10 +134,10 @@ These are limits of what the CLI exposes (Claude Code 2.1.323), not oversights:
 6. **Sleep.** A sleeping Mac runs nothing. A locked screen is fine (a LaunchAgent
    keeps running); lid-close/sleep is not.
 
-### Tests
+### Supervisor tests
 
 ```sh
-claude-rc-keepalive test-supervisor      # SIMULATED, ~3 min, nothing real is touched
+tests/supervisor        # SIMULATED, ~3 min, touches nothing real (also: tests/security)
 ```
 
 `tests/supervisor` drives the real daemon, shim, runner, file locks, signals,
@@ -233,7 +236,7 @@ Plus a few commands: `claude-rc-status`, `claude-rc-consolidate`, `claude-rc-der
 With Homebrew:
 
 ```sh
-brew install vtakbay/tap/claude-rc-keepalive   # the upstream project (no supervisor mode)
+brew install mralexivy/tap/claude-rc-supervisor
 claude-rc-keepalive install --dir ~/code     # the folder new sessions start in
 ```
 
@@ -245,8 +248,8 @@ cd claude-rc-supervisor
 ./install.sh --dir ~/code
 ```
 
-After `brew upgrade`, run `claude-rc-keepalive install --dir …` again to switch
-the running services to the new version. It leaves remote control itself
+After `brew upgrade` (or pulling an update), run the install command again to switch the running
+services to the new version. It leaves remote control itself
 running when its settings haven't changed, so sessions are not interrupted.
 
 `--dry-run` shows the generated LaunchAgents without installing anything.
@@ -316,7 +319,7 @@ later reinstall reconnects the same sessions.
   only do that for environments that never held a real conversation, and
   `claude-rc-consolidate` asks first.
 
-## Testing
+## Testing (fixed-folder mode)
 
 `tests/security` runs offline checks: hostile folder names (quotes, `&`, XML,
 `$(...)`) can't break the LaunchAgents or execute anything, files are private,
@@ -332,7 +335,8 @@ one by itself. It interrupts sessions for ~5 minutes.
 
 | Claude Code | macOS | Result |
 |---|---|---|
-| 2.1.272 – 2.1.304 | 26.x, 27.0 (Apple silicon) | outages, updates, restarts, split/merge — see CHANGELOG |
+| 2.1.272 – 2.1.304 | 26.x, 27.0 (Apple silicon) | fixed-folder mode: outages, updates, restarts, split/merge — see CHANGELOG |
+| 2.1.323 (Homebrew Cask) | macOS 27 (Apple silicon) | supervisor mode: **simulated tests only**; real-device acceptance test pending |
 
 If a Claude Code release breaks it, please open an issue with
 `claude-rc-status` output and the `bridge:` lines from the debug log (never
@@ -340,7 +344,7 @@ the whole log: it contains conversation text).
 
 ## License
 
-MIT (see [LICENSE](LICENSE)): original work © 2026 VTAkbay, supervisor mode © 2026 mralexivy.
+MIT (see [LICENSE](LICENSE)): the original `claude-rc-keepalive` © 2026 VTAkbay, supervisor mode © 2026 mralexivy.
 Claude and Claude Code are trademarks of Anthropic, PBC. This is an
 independent community project, not affiliated with, sponsored or endorsed by
 Anthropic; the name only describes what it works with.
