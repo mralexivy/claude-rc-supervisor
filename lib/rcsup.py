@@ -280,7 +280,7 @@ def shim_main():
         old = load(i) or {}
         if old.get('desired') == 'running' and alive(old.get('pid'), old.get('pid_start')):
             sys.stderr.write('claude-rc-keepalive: a supervised remote-control server already serves %s '
-                             '(pid %s). Stop it first:  claude-rc-sup stop %s\n' % (cwd, old['pid'], shlex.quote(cwd)))
+                             '(pid %s). Stop it first:  claude-rc-supervisor stop %s\n' % (cwd, old['pid'], shlex.quote(cwd)))
             sys.exit(1)
         child = subprocess.Popen(['claude'] + args, executable=real, cwd=cwd)   # same tty, same process group
         st = (pinfo(child.pid) or ('', ''))[1]
@@ -539,7 +539,7 @@ class Daemon:
         if self.outage_evidence(exit_t):
             return 'recover', 'exited during a network outage (give-up path)'
         return 'stop', ('exited with no network outage observed: treated as a deliberate close '
-                        '(run `claude-rc-sup restart` to bring it back)')
+                        '(run `claude-rc-supervisor restart` to bring it back)')
 
     def log_blocker(self, d):
         if not d.get('log') or not os.path.exists(d['log']):
@@ -762,7 +762,7 @@ def cmd_stop(args):
     d = resolve_project(args[0] if args else '')
     with plock(d['id']) as _:
         d = load(d['id'])
-        d.update(desired='stopped', state='stopped', stop_reason='stopped by `claude-rc-sup stop`', restart_pending=False)
+        d.update(desired='stopped', state='stopped', stop_reason='stopped by `claude-rc-supervisor stop`', restart_pending=False)
         save(d)   # persisted BEFORE the signal: no race with the daemon, survives daemon restarts
     pid = d.get('pid')
     if alive(pid, d.get('pid_start')):
@@ -859,7 +859,7 @@ def shell_add(path, shim_dir):
 
 def cmd_install(args):
     prefix = HOME + '/.local/share/claude-rc-keepalive'
-    sh, lib, binn = prefix + '/shim', prefix + '/lib', prefix + '/bin'
+    sh, lib = prefix + '/shim', prefix + '/lib'
     path = ':'.join(p for p in os.environ.get('PATH', '').split(':') if p.startswith('/') and os.path.realpath(p) != os.path.realpath(sh))
     py = '/usr/bin/python3'
     plist = {'Label': LABEL, 'ProgramArguments': [py, lib + '/rcsup.py', 'daemon'],
@@ -873,12 +873,12 @@ def cmd_install(args):
         if '--no-shell' not in args:
             print('would add this block to: ' + ', '.join(shell_files())); print(shell_block(sh))
         return 0
-    for d in (sh, lib, binn, os.path.dirname(pl)):
+    for d in (sh, lib, os.path.dirname(pl)):
         os.makedirs(d, exist_ok=True)
     ensure()
     shutil.copy(SELF, lib + '/rcsup.py')
     stub = '#!/usr/bin/python3\nimport os, sys\nsys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))\nimport rcsup\nrcsup.%s()\n'
-    for p, fn in ((sh + '/claude', 'shim_main'), (binn + '/claude-rc-sup', 'cli_main')):
+    for p, fn in ((sh + '/claude', 'shim_main'), (sh + '/claude-rc-supervisor', 'cli_main')):
         with open(p, 'w') as f:
             f.write(stub % fn)
         os.chmod(p, 0o755)
@@ -896,10 +896,13 @@ def cmd_install(args):
         for f in shell_files():
             shell_add(f, sh)
             touched.append(f.replace(HOME, '~'))
-    print('installed %s\n\n%s\nManage with: %s/claude-rc-sup list|stop|restart|logs|uninstall' % (
-        LABEL, ('Put the shim first on PATH in: %s (a marked block; `uninstall` removes it).\n'
-                'Open a NEW terminal (or run `exec $SHELL -l`); `which claude` must show %s/claude.' % (', '.join(touched), sh))
-        if touched else 'Shell files untouched (--no-shell). Put this first on PATH yourself: %s' % sh, binn))
+    print('Supervisor installed and running.')
+    if touched:
+        print('Added the shim to PATH in %s. Open a NEW terminal (or run `exec $SHELL -l`) and keep using `claude rc ...` as always.'
+              % ', '.join(touched))
+    else:
+        print('Shell files untouched (--no-shell): put %s first on PATH yourself.' % sh)
+    print('Check it with:  claude-rc-supervisor list')
     return 0
 
 
@@ -910,7 +913,7 @@ def cmd_uninstall(args):
         with contextlib.suppress(OSError):
             os.remove(p)
     prefix = HOME + '/.local/share/claude-rc-keepalive'
-    for d in (prefix + '/shim', prefix + '/lib/rcsup.py', prefix + '/bin/claude-rc-sup'):
+    for d in (prefix + '/shim', prefix + '/lib/rcsup.py'):
         shutil.rmtree(d, ignore_errors=True) if os.path.isdir(d) else None
         with contextlib.suppress(OSError):
             os.remove(d)
@@ -933,7 +936,7 @@ def cli_main():
     if len(a) == 2 and a[0] == 'run':
         sys.exit(runner_main(a[1]))
     if not a or a[0] not in cmds:
-        print('usage: claude-rc-sup list [--json] | stop <project> | restart <project> | logs [-f] <project> | '
+        print('usage: claude-rc-supervisor list [--json] | stop <project> | restart <project> | logs [-f] <project> | '
               'discover | install [--dry-run] | uninstall [--purge] | daemon')
         sys.exit(2)
     sys.exit(cmds[a[0]](a[1:]))

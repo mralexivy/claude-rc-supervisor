@@ -349,6 +349,8 @@ def shell_init_zsh_and_bash(b):
     run = lambda *a: subprocess.run([sys.executable, '-I', LIB] + list(a), env=env, capture_output=True, text=True)
     for _ in (1, 2): assert run('install').returncode == 0                       # twice: must not duplicate
     sh = h + '/.local/share/claude-rc-keepalive/shim'
+    assert os.access(sh + '/claude-rc-supervisor', os.X_OK) and 'daemon: NOT RUNNING' in subprocess.run([sh + '/claude-rc-supervisor', 'list'], env=env, capture_output=True, text=True).stdout
+    assert subprocess.run(['./claude-rc-supervisor', 'list'], cwd=R, env=env, capture_output=True, text=True).returncode == 0, 'repo-root command works from a clone'
     for f in ('.zshrc', '.bashrc', '.bash_profile'):
         txt = open(h + '/' + f).read() if os.path.exists(h + '/' + f) else ''
         if f == '.bash_profile': assert not txt, 'must not create .bash_profile when .bashrc exists'

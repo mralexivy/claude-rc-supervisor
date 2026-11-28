@@ -20,6 +20,16 @@ automatically when it happens anyway.
 
 ## Supervisor mode: keep every `claude rc` you start alive, in any project
 
+**Quick start** (from a clone; nothing else to configure):
+
+```sh
+./claude-rc-supervisor install     # starts the daemon, puts the shim first on PATH (zsh + bash)
+exec $SHELL -l                     # or open a new terminal
+claude rc --chrome --name "Reelstrip"   # use claude exactly as before
+claude-rc-supervisor list          # see what is supervised; also: stop <project>, restart <project>
+```
+
+
 One LaunchAgent watches every `claude rc` / `claude remote-control` you launch the
 normal way, with your own options, in any folder. It works with the native
 installer, Homebrew Cask (`/opt/homebrew/bin/claude`, which survives upgrades) and
@@ -51,19 +61,21 @@ string; every launch is an argv list.
 ### Install, start, status, stop, uninstall
 
 ```sh
-claude-rc-keepalive supervisor install     # loads the LaunchAgent and puts the shim first on PATH
-exec $SHELL -l                             # or open a new terminal; `which claude` must show .../shim/claude
+./claude-rc-supervisor install        # from a clone: starts the daemon, adds the shim to PATH (zsh + bash)
+exec $SHELL -l                        # or open a new terminal; then `which claude` shows .../shim/claude
 
-claude rc --chrome --name "Reelstrip"      # unchanged: run it in your project as always
+claude rc --chrome --name "Reelstrip" # unchanged: run it in your project as always
 
-claude-rc-keepalive supervisor list        # status: state, pid, retries, notes, log path per project
-claude-rc-keepalive supervisor list --json
-claude-rc-keepalive supervisor logs -f travel-app   # recovered servers log here
-claude-rc-keepalive supervisor stop travel-app      # persists across daemon restarts and reboots
-claude-rc-keepalive supervisor restart travel-app   # bring back a stopped/blocked one now
-claude-rc-keepalive supervisor uninstall [--purge]  # servers keep running; --purge deletes state/logs
+claude-rc-supervisor list             # status: state, pid, retries, notes, log path per project
+claude-rc-supervisor list --json
+claude-rc-supervisor logs -f travel-app     # recovered servers log here
+claude-rc-supervisor stop travel-app        # persists across daemon restarts and reboots
+claude-rc-supervisor restart travel-app     # bring back a stopped/blocked one now
+claude-rc-supervisor uninstall [--purge]    # servers keep running; --purge deletes state/logs
 ```
 
+After install, `claude-rc-supervisor` is on your PATH (it lives next to the shim).
+`claude-rc-keepalive supervisor <command>` is the same thing for Homebrew installs.
 `<project>` is the folder path, its name (`travel-app`) or the id shown by `list`.
 `install` appends a small marked block (`# >>> claude-rc-keepalive shim >>>`) to
 `~/.zshrc` and to your existing bash files (`~/.bash_profile`, `~/.bashrc`; it
@@ -73,9 +85,7 @@ file alone; `uninstall` removes exactly that block. `.zshrc` is used instead of
 `/opt/homebrew/bin` ahead of the shim. Use `install --no-shell` to skip it and put
 `~/.local/share/claude-rc-keepalive/shim` first on PATH yourself. Other shells
 (fish, ...) are not edited. `install --dry-run` prints the LaunchAgent and the
-block without changing anything. The command is also
-installed as `~/.local/share/claude-rc-keepalive/bin/claude-rc-sup`.
-
+block without changing anything. 
 ### What it does
 
 | Situation | Behaviour |
@@ -139,10 +149,10 @@ folder. It **does not use the real CLI, the network, or a device**.
 
 ### Manual acceptance test (real device, ~10 min)
 
-1. `supervisor install`, open a new terminal, `cd` into a project
+1. `./claude-rc-supervisor install`, open a new terminal, `cd` into a project
    that is already trusted, run `claude rc --chrome --name "Reelstrip"`.
 2. In the Claude iPhone app open that machine and send "hi"; confirm the reply.
-3. Close the Terminal window. `claude-rc-keepalive supervisor list` should show the
+3. Close the Terminal window. `claude-rc-supervisor list` should show the
    server `running`, source `shim`, launches 2, within about 10 s.
 4. Lock the Mac (Ctrl-Cmd-Q). Turn Wi-Fi off for ~1 minute and on again (disconnect
    one); wait for `list` to be `running`; then `kill -TERM` the server pid shown by
@@ -150,7 +160,7 @@ folder. It **does not use the real CLI, the network, or a device**.
 5. From the iPhone, **in the same chat** as step 2, send "still there?" without
    touching the Mac. A reply in that chat passes. If `list` shows
    `ORIGINAL ENVIRONMENT NOT RESTORED` or the reply appears in a new chat, it failed.
-6. `claude-rc-keepalive supervisor stop travel-app`; `list` shows `stopped`; lock
+6. `claude-rc-supervisor stop travel-app`; `list` shows `stopped`; lock
    and unlock, run `launchctl kickstart -k gui/$(id -u)/com.claude-rc-keepalive.supervisor`
    (daemon restart); it must still be stopped.
 
@@ -323,6 +333,7 @@ the whole log: it contains conversation text).
 
 ## License
 
-MIT. Claude and Claude Code are trademarks of Anthropic, PBC. This is an
+MIT (see [LICENSE](LICENSE)): original work © 2026 VTAkbay, supervisor mode © 2026 mralexivy.
+Claude and Claude Code are trademarks of Anthropic, PBC. This is an
 independent community project, not affiliated with, sponsored or endorsed by
 Anthropic; the name only describes what it works with.

@@ -1,0 +1,7 @@
+#!/usr/bin/python3
+# claude-rc-supervisor install | list | stop <project> | restart <project> | logs [-f] <project> | uninstall
+# Same command from a clone (./claude-rc-supervisor install) and, once installed, from anywhere.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib'))
+import rcsup
+rcsup.cli_main()
