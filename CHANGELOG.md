@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-11-28
+
+- Fix: on a Mac with `~/.profile` but no `~/.bash_profile`/`~/.bashrc`, `install` skipped
+  bash entirely (bash login shells read `.profile` then). The PATH block now goes into
+  `.profile` in that case.
+- Each retry delay is logged (`retry #n in Ns`); the backoff test checks those delays.
 
 - README rewritten (install, why, protection, limits, tests); animated overview built
   with Remotion (`video/`, `docs/readme/demo.gif`); fixed-folder docs moved to

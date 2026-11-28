@@ -509,7 +509,9 @@ class Daemon:
                 r['next_at'] = t
             else:
                 r['n'] += 1
-                r['next_at'] = t + backoff(r['n'])
+                delay = backoff(r['n'])
+                r['next_at'] = t + delay
+                dlog('%s: retry #%d in %.1fs' % (d['cwd'], r['n'], delay))
             self.update(i, state='retrying', retry=r, last_failure=why, restart_pending=False)
 
     def classify(self, d, t):
@@ -823,10 +825,11 @@ MARK_A, MARK_B = '# >>> claude-rc-keepalive shim >>>', '# <<< claude-rc-keepaliv
 
 def shell_files():
     """zsh: ~/.zshrc (runs after Homebrew's login-shell PATH setup, so the shim stays first).
-    bash: the startup files that exist; if none, ~/.bash_profile (macOS Terminal starts login shells)."""
+    bash: ~/.bash_profile and ~/.bashrc if they exist; else ~/.profile if it exists (that is what bash reads
+    then); else a new ~/.bash_profile (macOS Terminal starts login shells)."""
     bash = [HOME + '/' + f for f in ('.bash_profile', '.bashrc') if os.path.exists(HOME + '/' + f)]
-    if not bash and not os.path.exists(HOME + '/.profile'):
-        bash = [HOME + '/.bash_profile']
+    if not bash:   # bash login shells read .bash_profile, else .profile
+        bash = [HOME + '/.profile'] if os.path.exists(HOME + '/.profile') else [HOME + '/.bash_profile']
     return [HOME + '/.zshrc'] + bash
 
 

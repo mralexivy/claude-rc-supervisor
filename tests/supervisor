@@ -179,11 +179,16 @@ def repeated_outages_backoff_exact_relaunch(b):
         wait(lambda: len(b.argv_files('A')) >= n_before + 4 and running(b, 'A') and running(b, 'A')['pid'] != r0['pid'], 40,
              'wave %d recovery' % wave)
         files = b.argv_files('A')[n_before:]
-        gaps = [files[k + 1]['t'] - files[k]['t'] for k in range(len(files) - 1)]
-        for n, g in enumerate(gaps, 1):       # delay before attempt n+1 follows min(cap, base*2^(n-1)) * jitter(0.5..1)
+        import re
+        log = open(b.t + '/daemon.log').read().splitlines()
+        marks = [k for k, l in enumerate(log) if 'ended (exit:1)' in l and b.p('A') in l]
+        delays = [(int(m.group(1)), float(m.group(2))) for l in log for m in [re.search(r'retry #(\d+) in ([\d.]+)s', l)] if m and b.p('A') in l]
+        delays = delays[-4:]                  # this wave: 1 crash + 3 failed relaunches
+        assert [n for n, _ in delays] == [1, 2, 3, 4], delays
+        for n, dl in delays:                  # delay n = min(cap, base*2^(n-1)) * jitter(0.5..1)
             hi = min(2.0, 0.6 * 2 ** (n - 1))
-            assert 0.5 * hi - 0.3 <= g <= hi + 0.25 * 4 + 1.5, 'gap %d = %.2f outside backoff window (hi %.2f)' % (n, g, hi)
-        assert gaps[2] > gaps[0], 'backoff did not grow: %s' % gaps
+            assert 0.5 * hi - 0.06 <= dl <= hi + 0.06, 'delay #%d = %.2f outside backoff window (hi %.2f)' % (n, dl, hi)
+        assert delays[2][1] > delays[0][1], 'backoff did not grow: %s' % delays
         for j in files: assert j['argv'] == ['claude'] + argv and j['cwd'] == b.p('A') and j['mark'] == 'mark-1'
         r0 = running(b, 'A')
         wait(lambda: running(b, 'A')['retry']['n'] == 0, 10, 'retry counter resets once stable')
@@ -362,9 +367,15 @@ def shell_init_zsh_and_bash(b):
         o = subprocess.run([shell] + args + ['claude --version'], env=dict(env, ZDOTDIR=h, CRK_REAL_CLAUDE=FAKE), capture_output=True, text=True, cwd=h)
         assert '9.9.9' in o.stdout, (shell, o.stdout, o.stderr)
     assert run('install', '--no-shell').returncode == 0
+    # a home with only ~/.profile (what bash reads then): the block goes there, no .bash_profile is created
+    run('uninstall'); os.remove(h + '/.bashrc'); open(h + '/.profile', 'w').write('export P=1\n')
+    assert run('install').returncode == 0 and not os.path.exists(h + '/.bash_profile')
+    assert 'claude-rc-keepalive shim' in open(h + '/.profile').read() and 'export P=1' in open(h + '/.profile').read()
+    o = subprocess.run(['/bin/bash', '-lc', 'command -v claude'], env=env, capture_output=True, text=True, cwd=h)
+    assert o.stdout.strip().endswith(sh + '/claude'), (o.stdout, o.stderr)
     run('uninstall')
-    assert open(h + '/.zshrc').read() == 'export KEEP_ME=1\n' and open(h + '/.bashrc').read() == 'alias ll="ls -l"\n'.rstrip('\n') + '\n' or 'claude-rc-keepalive' not in open(h + '/.bashrc').read()
-    assert 'claude-rc-keepalive' not in open(h + '/.zshrc').read()
+    assert open(h + '/.zshrc').read() == 'export KEEP_ME=1\n', 'uninstall restores .zshrc exactly'
+    assert open(h + '/.profile').read() == 'export P=1\n', 'uninstall restores .profile exactly'
 
 
 def main():

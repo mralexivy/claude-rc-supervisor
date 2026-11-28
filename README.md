@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-22d3ee"></a>
-  <img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-a78bfa">
+  <img alt="Version 0.2.1" src="https://img.shields.io/badge/version-0.2.1-a78bfa">
   <img alt="macOS" src="https://img.shields.io/badge/platform-macOS-38bdf8">
   <img alt="Homebrew" src="https://img.shields.io/badge/brew-mralexivy%2Ftap-fbbf24">
   <img alt="13 simulated tests passing" src="https://img.shields.io/badge/simulated%20tests-13%20passing-34d399">
@@ -43,7 +43,7 @@ That is all. Keep typing `claude rc --chrome --name "Reelstrip"` exactly as befo
 
 <p align="center">
   <img src="docs/readme/demo.gif" alt="Animated overview: Remote Control drops, install in three commands, what protects you" width="100%">
-  <br><sub>The whole idea in 28 seconds. <a href="https://github.com/mralexivy/claude-rc-supervisor/releases/download/v0.2.0/claude-rc-supervisor-demo.mp4">MP4</a> · source: <a href="video/">video/</a> (Remotion).</sub>
+  <br><sub>The whole idea in 28 seconds. <a href="https://github.com/mralexivy/claude-rc-supervisor/releases/download/v0.2.1/claude-rc-supervisor-demo.mp4">MP4</a> · source: <a href="video/">video/</a> (Remotion).</sub>
 </p>
 
 <table>
