@@ -1,4 +1,9 @@
-# claude-rc-keepalive
+# claude-rc-supervisor
+
+A fork of [VTAkbay/claude-rc-keepalive](https://github.com/VTAkbay/claude-rc-keepalive)
+(MIT; original attribution kept) that adds a **supervisor**: one LaunchAgent that keeps
+every `claude rc` you start normally alive, in any project. The original fixed-folder
+services are still included, see [Fixed-folder mode](#fixed-folder-mode-three-launchagents).
 
 Keep `claude remote-control` running on a Mac so the sessions you drive from the
 Claude app (iPhone, claude.ai/code) **stay attached** — through network drops,
@@ -20,9 +25,11 @@ automatically when it happens anyway.
 
 ## Supervisor mode: keep every `claude rc` you start alive, in any project
 
-**Quick start** (from a clone; nothing else to configure):
+**Quick start** (nothing else to configure):
 
 ```sh
+git clone https://github.com/mralexivy/claude-rc-supervisor && cd claude-rc-supervisor
+git checkout fix/reliable-rc-reconnect    # until it is merged into main
 ./claude-rc-supervisor install     # starts the daemon, puts the shim first on PATH (zsh + bash)
 exec $SHELL -l                     # or open a new terminal
 claude rc --chrome --name "Reelstrip"   # use claude exactly as before
@@ -75,7 +82,7 @@ claude-rc-supervisor uninstall [--purge]    # servers keep running; --purge dele
 ```
 
 After install, `claude-rc-supervisor` is on your PATH (it lives next to the shim).
-`claude-rc-keepalive supervisor <command>` is the same thing for Homebrew installs.
+`claude-rc-keepalive supervisor <command>` is the same thing through the original entry command.
 `<project>` is the folder path, its name (`travel-app`) or the id shown by `list`.
 `install` appends a small marked block (`# >>> claude-rc-keepalive shim >>>`) to
 `~/.zshrc` and to your existing bash files (`~/.bash_profile`, `~/.bashrc`; it
@@ -226,15 +233,15 @@ Plus a few commands: `claude-rc-status`, `claude-rc-consolidate`, `claude-rc-der
 With Homebrew:
 
 ```sh
-brew install vtakbay/tap/claude-rc-keepalive
+brew install vtakbay/tap/claude-rc-keepalive   # the upstream project (no supervisor mode)
 claude-rc-keepalive install --dir ~/code     # the folder new sessions start in
 ```
 
 Or from a clone:
 
 ```sh
-git clone https://github.com/VTAkbay/claude-rc-keepalive
-cd claude-rc-keepalive
+git clone https://github.com/mralexivy/claude-rc-supervisor
+cd claude-rc-supervisor
 ./install.sh --dir ~/code
 ```
 
