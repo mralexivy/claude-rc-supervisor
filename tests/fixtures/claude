@@ -1,0 +1,51 @@
+#!/usr/bin/python3
+"""Fake `claude` for tests/supervisor. Mimics the parts of `claude rc` the supervisor depends on:
+bridge-pointer.json (written, refreshed, reused), exit codes, SIGHUP/SIGTERM/SIGINT -> exit 0.
+Behaviour is steered by files in $CLAUDE_FAKE_DIR named <what>.<project-folder-name>."""
+import json, os, random, re, signal, subprocess, sys, time
+D, H = os.environ.get('CLAUDE_FAKE_DIR', '/nonexistent'), os.environ.get('CLAUDE_FAKE_HOME', '/nonexistent')
+args = sys.argv[1:]
+if args == ['--version']:
+    print('9.9.9 (fake claude)'); sys.exit(0)
+if not args or args[0] not in ('rc', 'remote-control'):
+    print('fake: not rc', args); sys.exit(0)
+cwd = os.path.realpath(os.getcwd()); base = os.path.basename(cwd)
+f = lambda what: '%s/%s.%s' % (D, what, base)
+sleeper = None
+def bye(code):
+    if sleeper:
+        sleeper.kill()
+    sys.exit(code)
+for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(s, lambda *a: bye(0))          # the real CLI calls process.exit() on these
+json.dump({'argv': ['claude'] + sys.argv[1:], 'cwd': os.getcwd(), 'mark': os.environ.get('CLAUDE_FAKE_MARK'),
+           'secret_seen': os.environ.get('CRK_TEST_SECRET')}, open('%s/argv.%d.json' % (D, os.getpid()), 'w'))
+if os.path.exists(f('crashes_left')):
+    n = int(open(f('crashes_left')).read() or 0)
+    if n > 0:
+        open(f('crashes_left'), 'w').write(str(n - 1)); print('fake: connection reset by peer'); sys.exit(1)
+if os.path.exists(f('authfail')):
+    print('Remote Control stopped: the server refused to reconnect this computer.'); sys.exit(1)
+ptr = '%s/projects/%s/bridge-pointer.json' % (H, re.sub(r'[^A-Za-z0-9]', '-', cwd))
+os.makedirs(os.path.dirname(ptr), exist_ok=True)
+try: old = json.load(open(ptr)); fresh = time.time() - os.stat(ptr).st_mtime < 4 * 3600
+except Exception: old, fresh = {}, False
+reuse = old.get('environmentId') and fresh and not os.path.exists(f('env_lost'))
+env = old['environmentId'] if reuse else 'env_%06d' % random.randrange(10 ** 6)
+sess = old.get('sessionId') or 'session_%06d' % random.randrange(10 ** 6)
+write = lambda: json.dump({'sessionId': sess, 'environmentId': env, 'source': 'standalone', 'pid': os.getpid()}, open(ptr, 'w'))
+write()
+os.makedirs(H + '/sessions', exist_ok=True)
+sleeper = subprocess.Popen(['sleep', '600'])    # stands in for a spawned chat session
+last = 0
+while True:
+    time.sleep(0.2)
+    json.dump({'pid': sleeper.pid, 'status': 'busy' if os.path.exists(f('busy')) else 'idle'},
+              open('%s/sessions/%d.json' % (H, sleeper.pid), 'w'))
+    if os.path.exists(f('cmd')):
+        c = open(f('cmd')).read().strip(); os.remove(f('cmd'))
+        if c == 'giveup': print('Server unreachable for 10 minutes, giving up.'); bye(0)
+        if c == 'crash': print('fake: crashed'); bye(1)
+        if c == 'quit': bye(0)
+    if time.time() - last > 1 and not os.path.exists(f('freeze_pointer')):   # healthy bridge refreshes the pointer
+        write(); last = time.time()

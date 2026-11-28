@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — fix/reliable-rc-reconnect
+
+- New **supervisor mode**: one LaunchAgent supervises every `claude rc` /
+  `claude remote-control` you start normally, in any project (`lib/rcsup.py`).
+  A small `claude` shim records the exact argv, folder and environment and *why* a
+  server ended (Ctrl-C vs. terminal closed vs. crash). Recovery relaunches detached
+  with the same argv, capped exponential backoff + jitter, indefinitely; persisted
+  stops; bridge-pointer staleness check for live-but-dead bridges; outage freeze;
+  per-project locks. Works with native, Homebrew Cask and npm installs.
+- `tests/supervisor`: 12 simulated scenarios against a fake `claude`.
+- README: supervisor commands, what cannot be detected, manual acceptance test.
+
 ## 0.1.3 — 2026-10-20
 
 - Fix: after an overnight update restart, macOS asked for folder access again

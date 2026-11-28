@@ -1,0 +1,359 @@
+#!/usr/bin/python3 -I
+"""Simulated tests for the supervisor (lib/rcsup.py). A fake `claude` (tests/fixtures/claude) stands in
+for the real CLI; the daemon, shim, runner, locks, signals, ptys and process groups are real.
+Touches nothing outside a temp dir, never your real servers. Takes ~3 minutes.
+   tests/supervisor [name-substring]"""
+import json, os, pty, shutil, signal, subprocess, sys, tempfile, time, traceback
+
+R = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..'))
+LIB, FAKE = R + '/lib/rcsup.py', R + '/tests/fixtures/claude'
+WEIRD = "Reel strip $(touch PWNED) `touch PWNED2` 'q' \"dq\" ; & <x>"
+results = []
+
+
+class Box:
+    def __init__(self, **cfg):
+        self.t = os.path.realpath(tempfile.mkdtemp(prefix='crk-test-'))
+        for d in ('sup', 'home', 'logs', 'fake', 'shim', 'A', 'B', 'C'):
+            os.makedirs('%s/%s' % (self.t, d))
+        stub = '#!/usr/bin/python3\nimport sys\nsys.path.insert(0, %r)\nimport rcsup\nrcsup.shim_main()\n' % (R + '/lib')
+        open(self.t + '/shim/claude', 'w').write(stub); os.chmod(self.t + '/shim/claude', 0o755)
+        self.env = dict(os.environ, CRK_HOME=self.t + '/sup', CRK_CLAUDE_HOME=self.t + '/home', CRK_LOGS=self.t + '/logs',
+                        CRK_REAL_CLAUDE=FAKE, CRK_ONLY_UNDER=self.t, CRK_TICK='0.25', CRK_BACKOFF_BASE='0.6', CRK_BACKOFF_CAP='2',
+                        CRK_STABLE='3', CRK_FREEZE_FAILS='2', CRK_GIVEUP_EVIDENCE='1.5', CRK_EVIDENCE_WINDOW='30',
+                        CRK_BRIDGE_STALE='4', CRK_PROBE_CMD='test ! -e %s/fake/net_down' % self.t,
+                        CLAUDE_FAKE_DIR=self.t + '/fake', CLAUDE_FAKE_HOME=self.t + '/home', CLAUDE_FAKE_MARK='mark-1',
+                        CRK_TEST_SECRET='must-not-be-captured', PYTHONDONTWRITEBYTECODE='1')
+        self.env.update({'CRK_' + k: str(v) for k, v in cfg.items()})
+        self.procs, self.daemon = [], None
+
+    def p(self, name):
+        return '%s/%s' % (self.t, name)
+
+    def fake(self, what, proj, content='1'):
+        open('%s/fake/%s.%s' % (self.t, what, proj), 'w').write(content)
+
+    def unfake(self, what, proj):
+        try: os.remove('%s/fake/%s.%s' % (self.t, what, proj))
+        except OSError: pass
+
+    def start_daemon(self):
+        self.daemon = subprocess.Popen([sys.executable, '-I', LIB, 'daemon'], env=self.env,
+                                       stdout=open(self.t + '/daemon.log', 'a'), stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+        time.sleep(0.7)
+        return self.daemon
+
+    def kill_daemon(self, sig=signal.SIGKILL):
+        self.daemon.send_signal(sig); self.daemon.wait()
+
+    def shim(self, proj, *args, session=True, **kw):
+        pr = subprocess.Popen([self.t + '/shim/claude'] + list(args), cwd=self.p(proj), env=self.env,
+                              start_new_session=session, stdout=kw.pop('stdout', subprocess.PIPE),
+                              stderr=subprocess.STDOUT, **kw)
+        self.procs.append(pr)
+        return pr
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, '-I', LIB] + list(args), env=self.env, capture_output=True, text=True)
+
+    def rec(self, proj):
+        import hashlib
+        i = hashlib.sha1(self.p(proj).encode()).hexdigest()[:12]
+        try: return json.load(open('%s/sup/projects/%s.json' % (self.t, i)))
+        except (OSError, ValueError): return {}
+
+    def argv_files(self, proj=None):
+        out = []
+        for f in os.listdir(self.t + '/fake'):
+            if f.startswith('argv.'):
+                j = json.load(open(self.t + '/fake/' + f)); j['pid'] = int(f.split('.')[1])
+                j['t'] = os.stat(self.t + '/fake/' + f).st_mtime
+                if proj is None or j['cwd'] == self.p(proj): out.append(j)
+        return sorted(out, key=lambda j: j['t'])
+
+    def alive(self, pid):
+        try: os.kill(pid, 0)
+        except OSError: return False
+        s = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+        return bool(s) and not s.startswith('Z')
+
+    def pstat(self, pid):
+        return subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+
+    def close(self):
+        for pr in self.procs:
+            try: os.killpg(pr.pid, signal.SIGKILL)
+            except OSError: pass
+        if self.daemon and self.daemon.poll() is None: self.daemon.kill()
+        for r in self.recs():   # only ever things that live inside this sandbox; never a real server
+            if not str(r.get('cwd', '')).startswith(self.t + '/'):
+                continue
+            for k in ('pid', 'shim_pid'):
+                if r.get(k):
+                    try: os.kill(r[k], signal.SIGKILL)
+                    except OSError: pass
+        for f in os.listdir(self.t + '/home/sessions') if os.path.isdir(self.t + '/home/sessions') else []:
+            try: os.kill(int(f.split('.')[0]), signal.SIGKILL)   # the fake's stand-in chat session
+            except (OSError, ValueError): pass
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def recs(self):
+        out = []
+        d = self.t + '/sup/projects'
+        for f in (os.listdir(d) if os.path.isdir(d) else []):
+            try: out.append(json.load(open(d + '/' + f)))
+            except (OSError, ValueError): pass
+        return out
+
+
+def wait(cond, timeout=20, what=''):
+    t = time.time()
+    while time.time() - t < timeout:
+        v = cond()
+        if v: return v
+        time.sleep(0.15)
+    raise AssertionError('timed out: %s' % what)
+
+
+def steady(cond, secs, what):
+    t = time.time()
+    while time.time() - t < secs:
+        assert cond(), 'changed during hold: ' + what
+        time.sleep(0.2)
+
+
+def running(b, proj):
+    r = b.rec(proj)
+    return r.get('pid') and r.get('state') == 'running' and b.alive(r['pid']) and r
+
+
+def case(fn):
+    results.append(fn); return fn
+
+
+@case
+def passthrough_and_no_registration(b):
+    """non-rc commands go straight to the real claude and register nothing"""
+    b.start_daemon()
+    o = subprocess.run([b.t + '/shim/claude', '--version'], env=b.env, capture_output=True, text=True, cwd=b.p('A'))
+    assert o.stdout.strip() == '9.9.9 (fake claude)', o
+    assert not b.recs()
+
+
+@case
+def exact_capture_multiple_projects_private(b):
+    """exe, exact argv, cwd, env captured; hostile characters never reach a shell; two projects at once; 0600"""
+    b.start_daemon()
+    argvA = ['rc', '--chrome', '--name', WEIRD, '--spawn', 'same-dir']
+    argvB = ['remote-control', '--name', 'Biteslog', '--spawn', 'worktree', '--capacity', '3']
+    b.shim('A', *argvA); b.shim('B', *argvB)
+    ra, rb = wait(lambda: running(b, 'A'), what='A'), wait(lambda: running(b, 'B'), what='B')
+    assert ra['argv'] == ['claude'] + argvA and rb['argv'] == ['claude'] + argvB, (ra['argv'], rb['argv'])
+    assert ra['cwd'] == b.p('A') and ra['exe'] == FAKE
+    assert ra['env'].get('CLAUDE_FAKE_MARK') == 'mark-1', 'required env captured'
+    assert 'CRK_TEST_SECRET' not in ra['env'] and 'PYTHONDONTWRITEBYTECODE' not in ra['env'], 'env is an allowlist'
+    assert not os.path.exists(b.p('A') + '/PWNED') and not os.path.exists(b.p('A') + '/PWNED2'), 'shell injection'
+    mode = lambda p: oct(os.stat(p).st_mode & 0o777)
+    d = b.t + '/sup/projects'
+    assert all(mode(d + '/' + f) == '0o600' for f in os.listdir(d)) and mode(d) == '0o700', 'private state'
+    out = json.loads(b.cli('list', '--json').stdout)
+    assert out['daemon'] and sorted(p['state'] for p in out['projects']) == ['running', 'running'], out
+    # the server really received the exact array
+    got = {j['cwd']: j for j in b.argv_files()}
+    assert got[b.p('A')]['argv'] == ['claude'] + argvA and got[b.p('B')]['argv'] == ['claude'] + argvB
+
+
+@case
+def repeated_outages_backoff_exact_relaunch(b):
+    """crash, then 3 immediate failures, then success: backoff grows and is capped, argv/env/cwd exact, same environment"""
+    b.start_daemon()
+    argv = ['rc', '--chrome', '--name', WEIRD]
+    shim = b.shim('A', *argv)
+    r0 = wait(lambda: running(b, 'A'), what='start')
+    pb = b.shim('B', 'rc', '--name', 'other'); rb = wait(lambda: running(b, 'B'), what='B')
+    env0 = json.load(open('%s/home/projects/%s/bridge-pointer.json' % (b.t, b.p('A').replace('/', '-').replace('.', '-').replace('_', '-'))))['environmentId']
+    for wave in (1, 2):                       # two separate disconnects
+        n_before = len(b.argv_files('A'))
+        b.fake('crashes_left', 'A', '3'); b.fake('cmd', 'A', 'crash')
+        wait(lambda: len(b.argv_files('A')) >= n_before + 4 and running(b, 'A') and running(b, 'A')['pid'] != r0['pid'], 40,
+             'wave %d recovery' % wave)
+        files = b.argv_files('A')[n_before:]
+        gaps = [files[k + 1]['t'] - files[k]['t'] for k in range(len(files) - 1)]
+        for n, g in enumerate(gaps, 1):       # delay before attempt n+1 follows min(cap, base*2^(n-1)) * jitter(0.5..1)
+            hi = min(2.0, 0.6 * 2 ** (n - 1))
+            assert 0.5 * hi - 0.3 <= g <= hi + 0.25 * 4 + 1.5, 'gap %d = %.2f outside backoff window (hi %.2f)' % (n, g, hi)
+        assert gaps[2] > gaps[0], 'backoff did not grow: %s' % gaps
+        for j in files: assert j['argv'] == ['claude'] + argv and j['cwd'] == b.p('A') and j['mark'] == 'mark-1'
+        r0 = running(b, 'A')
+        wait(lambda: running(b, 'A')['retry']['n'] == 0, 10, 'retry counter resets once stable')
+    assert running(b, 'B')['pid'] == rb['pid'], 'other project must not be disturbed'
+    r = running(b, 'A')
+    assert r.get('recovered') is True and not r.get('attention'), r
+    assert r['snapshot']['environmentId'] == env0, 'same environment after recovery'
+    assert r['launches'] == 1 + 4 + 4
+    log = open(r['log']).read(); assert 'recovery attempt' in log and 'connection reset' in log
+
+
+@case
+def outage_freeze_then_giveup_recovery(b):
+    """(a) during an outage the server is frozen, not restarted; (b) with freeze off it 'gives up' (exit 0) -> recovered"""
+    b.start_daemon(); b.shim('A', 'rc', '--name', 'x'); r = wait(lambda: running(b, 'A'), what='start')
+    open(b.p('fake/net_down'), 'w').close()
+    wait(lambda: b.pstat(r['pid']).startswith('T'), 10, 'frozen')
+    assert json.loads(b.cli('list', '--json').stdout)['projects'][0]['state'] == 'frozen'
+    time.sleep(2)
+    os.remove(b.p('fake/net_down'))
+    wait(lambda: not b.pstat(r['pid']).startswith('T'), 10, 'thawed')
+    steady(lambda: running(b, 'A') and running(b, 'A')['pid'] == r['pid'] and running(b, 'A')['launches'] == 1, 2, 'no restart')
+    b.kill_daemon(); b.env['CRK_FREEZE'] = '0'; b.start_daemon()
+    open(b.p('fake/net_down'), 'w').close(); time.sleep(2.2)        # outage longer than the evidence threshold
+    b.fake('cmd', 'A', 'giveup')
+    wait(lambda: (running(b, 'A') or {}).get('pid') not in (None, r['pid']), 20, 'recovered after give-up')
+    os.remove(b.p('fake/net_down'))
+    assert 'give-up' in open(b.t + '/daemon.log').read()
+
+
+@case
+def clean_exit_without_outage_is_deliberate(b):
+    """exit 0 with no outage (rc's `q` / raw-mode Ctrl-C) stays closed"""
+    b.start_daemon(); b.shim('A', 'rc'); r = wait(lambda: running(b, 'A'), what='start')
+    b.fake('cmd', 'A', 'quit')
+    wait(lambda: b.rec('A').get('desired') == 'stopped', 10, 'marked stopped')
+    steady(lambda: not running(b, 'A') and b.rec('A')['launches'] == 1, 3, 'no relaunch')
+    assert 'deliberate' in b.rec('A')['stop_reason']
+    assert 'stopped' in b.cli('list').stdout
+
+
+@case
+def dead_bridge_vs_healthy_idle(b):
+    """alive process with a pointer that is no longer refreshed is restarted; a healthy idle one (12s > 2x threshold) is not;
+    a busy session is never interrupted"""
+    b.start_daemon(); b.shim('A', 'rc', '--name', 'idle'); b.shim('B', 'rc', '--name', 'dead')
+    ra, rb = wait(lambda: running(b, 'A'), what='A'), wait(lambda: running(b, 'B'), what='B')
+    b.fake('freeze_pointer', 'B'); b.fake('busy', 'B')
+    time.sleep(9)                                            # healthy A: > 2 x BRIDGE_STALE with fresh pointer
+    assert running(b, 'A')['pid'] == ra['pid'] and running(b, 'A')['launches'] == 1, 'healthy idle session was restarted'
+    assert running(b, 'B')['pid'] == rb['pid'], 'busy session must not be interrupted'
+    b.unfake('busy', 'B')
+    wait(lambda: (running(b, 'B') or {}).get('pid') not in (None, rb['pid']), 25, 'dead bridge restarted')
+    assert 'bridge presumed dead' in open(b.t + '/daemon.log').read()
+    new = running(b, 'B'); assert new['argv'] == rb['argv'] and new['launches'] == 2
+    assert running(b, 'A')['pid'] == ra['pid']
+
+
+@case
+def terminal_closure_keeps_server_running(b):
+    """close the terminal (pty master) -> SIGHUP -> daemon relaunches detached, no tty, same argv"""
+    b.start_daemon()
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(b.p('A')); os.execve(b.t + '/shim/claude', ['claude', 'rc', '--chrome', '--name', 'T t'], b.env)
+    r = wait(lambda: running(b, 'A'), what='start under a pty')
+    assert b.pstat(r['pid']) and subprocess.run(['ps', '-o', 'tty=', '-p', str(r['pid'])], capture_output=True, text=True).stdout.strip() not in ('??', '')
+    os.close(fd)                                             # Terminal window closed
+    try: os.waitpid(pid, 0)
+    except OSError: pass
+    n = wait(lambda: (running(b, 'A') or {}).get('pid') not in (None, r['pid']) and running(b, 'A'), 20, 'relaunched')
+    assert n['argv'] == ['claude', 'rc', '--chrome', '--name', 'T t'] and n['launches'] == 2
+    assert subprocess.run(['ps', '-o', 'tty=', '-p', str(n['pid'])], capture_output=True, text=True).stdout.strip() == '??', 'detached'
+    time.sleep(1.5); assert b.alive(n['pid'])
+
+
+@case
+def intentional_stop_persists(b):
+    """Ctrl-C at the terminal, `stop`, daemon killed and restarted: nothing comes back until you ask"""
+    b.start_daemon()
+    s = b.shim('A', 'rc', '--name', 'ctrlc'); wait(lambda: running(b, 'A'), what='A')
+    os.killpg(s.pid, signal.SIGINT); s.wait(timeout=10)      # what the tty does on Ctrl-C: INT to shim and server
+    wait(lambda: b.rec('A').get('desired') == 'stopped', 10, 'ctrl-c persisted')
+    b.shim('B', 'rc', '--name', 'cli-stop'); rb = wait(lambda: running(b, 'B'), what='B')
+    b.fake('cmd', 'B', 'crash')
+    rb2 = wait(lambda: (running(b, 'B') or {}).get('pid') not in (None, rb['pid']) and running(b, 'B'), 20, 'B recovered (detached)')
+    o = b.cli('stop', 'B'); assert o.returncode == 0, o
+    assert not b.alive(rb2['pid']) and b.rec('B')['desired'] == 'stopped'
+    b.kill_daemon(); time.sleep(1); b.start_daemon()         # daemon restart
+    steady(lambda: not running(b, 'A') and not running(b, 'B') and b.rec('B')['launches'] == 2 and b.rec('A')['launches'] == 1, 4, 'stopped stays stopped')
+    out = b.cli('list').stdout; assert out.count('stopped') >= 2, out
+    assert b.cli('restart', 'B').returncode == 0
+    wait(lambda: running(b, 'B'), 15, 'restart brings it back')
+    b.shim('A', 'rc', '--name', 'ctrlc');                     # a new launch is new intent
+    wait(lambda: running(b, 'A') and running(b, 'A')['desired'] == 'running', 10, 'new launch revives')
+
+
+@case
+def discovery_of_unshimmed_servers_and_no_duplicates(b):
+    """a server started without the shim is found with exact argv; one-shim-per-project lock; adopt, never duplicate"""
+    b.start_daemon()
+    argv = ['rc', '--name', 'x  y', '--spawn', 'worktree']
+    pr = subprocess.Popen([FAKE] + argv, cwd=b.p('C'), env=b.env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    r = wait(lambda: running(b, 'C'), 10, 'discovered')
+    assert r['source'] == 'discovered' and r['argv'] == ['claude'] + argv and r['exe'] == FAKE and r['cwd'] == b.p('C'), r
+    o = b.shim('C', 'rc', stdout=subprocess.PIPE); out = o.communicate(timeout=10)[0].decode()
+    assert o.returncode == 1 and 'already serves' in out, (o.returncode, out)
+    assert len(b.argv_files('C')) == 1, 'second server must not have been started'
+    b2 = b.start_daemon(); time.sleep(1); assert b2.poll() is not None, 'second daemon must refuse to run'
+    # without evidence an unshimmed exit cannot be told from your own close: not restarted
+    os.kill(r['pid'], signal.SIGKILL)
+    wait(lambda: b.rec('C').get('desired') == 'stopped', 10, 'unattributed exit treated as deliberate')
+    steady(lambda: b.rec('C')['launches'] == 1, 2, 'no relaunch')
+    assert b.cli('restart', 'C').returncode == 0
+    n = wait(lambda: (running(b, 'C') or {}).get('pid') not in (None, r['pid']) and running(b, 'C'), 15, 'manual restart')
+    assert n['argv'] == ['claude'] + argv
+
+
+@case
+def credentials_expired_is_reported_not_looped(b):
+    """a refusal on recovery stops the retry loop and says so"""
+    b.start_daemon(); b.shim('A', 'rc'); r = wait(lambda: running(b, 'A'), what='A')
+    b.fake('authfail', 'A'); b.fake('cmd', 'A', 'crash')
+    wait(lambda: b.rec('A').get('state') == 'blocked', 20, 'blocked')
+    n = b.rec('A')['launches']
+    steady(lambda: b.rec('A')['launches'] == n, 4, 'no retry storm')
+    out = b.cli('list').stdout
+    assert 'NEEDS ATTENTION' in out and 'refused to reconnect' in out, out
+    b.unfake('authfail', 'A')
+    assert b.cli('restart', 'A').returncode == 0
+    wait(lambda: running(b, 'A') and running(b, 'A')['launches'] > n, 15, 'works after you fixed it')
+
+
+@case
+def lost_environment_is_not_called_recovered(b):
+    """if the server hands back a NEW environment, say so loudly (no silent substitute chat)"""
+    b.start_daemon(); b.shim('A', 'rc'); r = wait(lambda: running(b, 'A') and running(b, 'A').get('snapshot'), what='A')
+    b.fake('env_lost', 'A'); b.fake('cmd', 'A', 'crash')
+    n = wait(lambda: (running(b, 'A') or {}).get('verified') and running(b, 'A'), 25, 'relaunched')
+    assert n['recovered'] is False and 'NOT RESTORED' in n['attention'], n
+    assert 'NOT RESTORED' in b.cli('list').stdout
+
+
+@case
+def survives_daemon_restart_and_locked_screen_properties(b):
+    """servers keep running when the daemon dies; the LaunchAgent is a user (gui) agent with AbandonProcessGroup"""
+    b.start_daemon(); b.shim('A', 'rc'); r = wait(lambda: running(b, 'A'), what='A')
+    b.fake('cmd', 'A', 'crash'); r2 = wait(lambda: (running(b, 'A') or {}).get('pid') not in (None, r['pid']) and running(b, 'A'), 20, 'detached')
+    b.kill_daemon(); time.sleep(1.5); assert b.alive(r2['pid']), 'detached server died with the daemon'
+    b.start_daemon(); time.sleep(1); assert running(b, 'A')['pid'] == r2['pid'], 'adopted again, not duplicated'
+    plist = subprocess.run([sys.executable, '-I', LIB, 'install', '--dry-run'], env=b.env, capture_output=True, text=True).stdout
+    assert 'AbandonProcessGroup' in plist and '<key>KeepAlive</key>' in plist and 'RunAtLoad' in plist
+
+
+def main():
+    sel = sys.argv[1] if len(sys.argv) > 1 else ''
+    fails = 0
+    for fn in results:
+        if sel not in fn.__name__: continue
+        b = Box(); t = time.time()
+        try:
+            fn(b); print('✔ %s (%.0fs) — %s' % (fn.__name__, time.time() - t, (fn.__doc__ or '').strip()))
+        except Exception as e:
+            fails += 1; print('✘ %s: %r' % (fn.__name__, e)); traceback.print_exc(limit=-2)
+            try: print('   daemon log tail:\n   ' + '\n   '.join(open(b.t + '/daemon.log').read().splitlines()[-12:]))
+            except OSError: pass
+        finally:
+            b.close()
+    print('\n%d failed' % fails if fails else '\nall simulated tests passed')
+    sys.exit(1 if fails else 0)
+
+
+main()

@@ -7,6 +7,8 @@ case ${1:-help} in
   install)    shift; exec $ROOT/install.sh "$@" ;;
   uninstall)  shift; exec $ROOT/uninstall.sh "$@" ;;
   status|consolidate|deregister|update) c=$1; shift; exec $(tool $c) "$@" ;;
+  supervisor) shift; S=$HOME/.local/share/claude-rc-keepalive/lib/rcsup.py; [[ -f $S ]] || S=$ROOT/lib/rcsup.py; exec /usr/bin/python3 $S "$@" ;;
+  test-supervisor) shift; exec $ROOT/tests/supervisor "$@" ;;
   test)       shift; exec $ROOT/tests/security "$@" ;;
   fault-test) shift; exec $ROOT/tests/fault-stale-pointer "$@" ;;
   version|--version|-v) cat $ROOT/VERSION ;;
@@ -18,6 +20,9 @@ claude-rc-keepalive $(cat $ROOT/VERSION) — keep claude remote-control sessions
   claude-rc-keepalive consolidate   merge sessions back under one remote control
   claude-rc-keepalive deregister <env_id>   remove a stale entry from the app
   claude-rc-keepalive uninstall [--purge]
+  claude-rc-keepalive supervisor install|list|stop <project>|restart <project>|logs [-f] <project>|uninstall
+                                    supervise every `claude rc` you start normally (one LaunchAgent)
+  claude-rc-keepalive test-supervisor   simulated tests for the supervisor (~3 min, touches nothing real)
   claude-rc-keepalive test          offline security checks
   claude-rc-keepalive fault-test    break it on purpose and watch it recover (~5 min)
 

@@ -18,6 +18,139 @@ automatically when it happens anyway.
 > [Testing](#testing)). Parts of that are not a stable interface, so any Claude
 > Code release can change it. See [Tested with](#tested-with).
 
+## Supervisor mode: keep every `claude rc` you start alive, in any project
+
+One LaunchAgent watches every `claude rc` / `claude remote-control` you launch the
+normal way, with your own options, in any folder. It works with the native
+installer, Homebrew Cask (`/opt/homebrew/bin/claude`, which survives upgrades) and
+npm installs. It is an alternative to the three fixed-folder agents below: don't
+run both for the same folder.
+
+### Why there is a small launcher shim
+
+A background daemon cannot adopt another process's terminal, and it cannot tell
+from the outside *why* a process ended. `claude rc` exits with status 0 both when
+you press `q`/Ctrl-C (raw-mode UI) and when it "gives up" after an outage, and
+closing Terminal kills it with SIGHUP. So `claude` is wrapped by a ~100-line shim
+that sits first on your `PATH`:
+
+- anything that is not `claude rc ...` / `claude remote-control ...` is `exec`'d
+  straight to the real `claude` (no change in behaviour);
+- for `rc` it runs the real `claude` on your terminal exactly as before, records
+  its executable, **exact argument array**, folder and environment (a private
+  allowlist, mode 0600), and, when it ends, records *why*: your Ctrl-C, terminal
+  closed, crash, or exit code.
+
+Servers started **without** the shim (for example a terminal that predates the
+install) are still discovered and supervised, with one difference: when such a
+process vanishes the daemon cannot know whether you closed it, so it only
+restarts it if it had itself observed a network outage that explains a give-up.
+Otherwise it is listed as stopped. Nothing is ever started through a shell
+string; every launch is an argv list.
+
+### Install, start, status, stop, uninstall
+
+```sh
+claude-rc-keepalive supervisor install     # writes the LaunchAgent, loads it (starts it)
+# then add this line to ~/.zshenv yourself (nothing is edited for you), and open a NEW terminal:
+export PATH="$HOME/.local/share/claude-rc-keepalive/shim:$PATH"
+
+claude rc --chrome --name "Reelstrip"      # unchanged: run it in your project as always
+
+claude-rc-keepalive supervisor list        # status: state, pid, retries, notes, log path per project
+claude-rc-keepalive supervisor list --json
+claude-rc-keepalive supervisor logs -f travel-app   # recovered servers log here
+claude-rc-keepalive supervisor stop travel-app      # persists across daemon restarts and reboots
+claude-rc-keepalive supervisor restart travel-app   # bring back a stopped/blocked one now
+claude-rc-keepalive supervisor uninstall [--purge]  # servers keep running; --purge deletes state/logs
+```
+
+`<project>` is the folder path, its name (`travel-app`) or the id shown by `list`.
+`install --dry-run` prints the LaunchAgent without installing. The command is also
+installed as `~/.local/share/claude-rc-keepalive/bin/claude-rc-sup`.
+
+### What it does
+
+| Situation | Behaviour |
+|---|---|
+| Network down | Servers are frozen (SIGSTOP) so rc never reaches its 10-minute give-up, then resumed. |
+| Server exited: terminal closed, crash, non-zero exit | Relaunched **detached** (it survives Terminal closing and daemon restarts) with the *same* executable, argv, folder, environment. Capped exponential backoff with jitter (5 s doubling to 5 min, `CRK_BACKOFF_BASE/CAP`), retried indefinitely, state persisted. |
+| Exit 0 | Treated as the give-up path only if a network outage ≥ 8 min ended within 15 min before it; otherwise as *you* closing it: it stays closed. |
+| You press Ctrl-C / `stop` | Persisted as stopped. Not restarted by the daemon, by a daemon restart, or after reboot. A new `claude rc` in that folder, or `restart`, is the only way back. |
+| Process alive, HTTPS fine, bridge dead | Restarted (SIGTERM keeps the environment) when its `bridge-pointer.json` has not been refreshed for 2 h, the network is up and no session is busy. See *What cannot be detected*. |
+| Recovered on a different environment | Reported as `ORIGINAL ENVIRONMENT NOT RESTORED` in `list`. It is never called recovered. The pointer is restored from a snapshot before every relaunch. |
+| Credentials expired / session gone | Retries stop; `list` shows `NEEDS ATTENTION` and the message. Fix it, then `restart`. |
+| Second server for a folder | The shim refuses (`already serves …`); per-project file locks and a single-daemon lock prevent duplicates. |
+
+Files: state in `~/.local/share/claude-rc-keepalive/sup/` (0700/0600), logs in
+`~/Library/Logs/claude-rc-keepalive/supervised/`.
+
+### What cannot be detected
+
+These are limits of what the CLI exposes (Claude Code 2.1.323), not oversights:
+
+1. **Bridge dead while the pointer is still refreshed.** The CLI has no health file
+   or endpoint for the bridge. The only on-disk signal is the pointer's mtime, which
+   rc rewrites about hourly while it polls. A bridge that fails in any other way
+   (for example the poll loop stuck but the pointer timer still ticking) is not seen.
+   Detection also takes up to ~2 h. `--debug-file` has finer `[bridge:poll]` lines
+   but records conversation text, so it is not used.
+2. **"Give up" vs. you quitting.** Both exit 0. Told apart only by an outage the
+   daemon itself saw. If the daemon was not running during the outage (Mac asleep,
+   daemon stopped) a give-up looks like a deliberate close: the server stays
+   closed and `list` says why.
+3. **Unshimmed servers.** `kill -9`, a crash, or `q` look the same from outside.
+4. **Credential/session-gone detection** matches known message text in the log of a
+   *recovered* server; the first, terminal-attached run's output is not captured.
+5. **Original chat after a lost environment.** The server decides; the daemon only
+   restores the pointer and reports whether it worked.
+6. **Sleep.** A sleeping Mac runs nothing. A locked screen is fine (a LaunchAgent
+   keeps running); lid-close/sleep is not.
+
+### Tests
+
+```sh
+claude-rc-keepalive test-supervisor      # SIMULATED, ~3 min, nothing real is touched
+```
+
+`tests/supervisor` drives the real daemon, shim, runner, file locks, signals,
+process groups and a pty against a fake `claude` (`tests/fixtures/claude`) in a temp
+folder. It **does not use the real CLI, the network, or a device**.
+
+| Scenario | Simulated test | Real CLI / real iPhone |
+|---|---|---|
+| Discovery of an unshimmed server, exact argv | pass | argv/cwd capture of a live `claude rc --chrome --name Reelstrip` verified read-only (sysctl) |
+| Exact option/env/cwd preservation, hostile characters, two projects | pass | not run |
+| Repeated outages, capped backoff, same environment | pass | not run |
+| Freeze during outage; give-up exit recovered | pass | not run |
+| Clean exit stays closed | pass | not run |
+| Live process, dead bridge (pointer stops refreshing) vs. healthy idle vs. busy | pass | healthy idle pointer observed refreshing on a real 5 h session; a real dead bridge was **not** reproduced |
+| Terminal closed (pty hangup) → detached relaunch | pass | not run |
+| Ctrl-C / `stop` persists across daemon restart | pass | not run |
+| Credentials refused; new environment | pass (fake messages) | not run |
+| Locked screen | LaunchAgent properties only | **not run** |
+
+### Manual acceptance test (real device, ~10 min)
+
+1. `supervisor install`, add the PATH line, open a new terminal, `cd` into a project
+   that is already trusted, run `claude rc --chrome --name "Reelstrip"`.
+2. In the Claude iPhone app open that machine and send "hi"; confirm the reply.
+3. Close the Terminal window. `claude-rc-keepalive supervisor list` should show the
+   server `running`, source `shim`, launches 2, within about 10 s.
+4. Lock the Mac (Ctrl-Cmd-Q). Turn Wi-Fi off for ~1 minute and on again (disconnect
+   one); wait for `list` to be `running`; then `kill -TERM` the server pid shown by
+   `list` (disconnect two). It should be relaunched.
+5. From the iPhone, **in the same chat** as step 2, send "still there?" without
+   touching the Mac. A reply in that chat passes. If `list` shows
+   `ORIGINAL ENVIRONMENT NOT RESTORED` or the reply appears in a new chat, it failed.
+6. `claude-rc-keepalive supervisor stop travel-app`; `list` shows `stopped`; lock
+   and unlock, run `launchctl kickstart -k gui/$(id -u)/com.claude-rc-keepalive.supervisor`
+   (daemon restart); it must still be stopped.
+
+---
+
+# Fixed-folder mode (three LaunchAgents)
+
 ## What goes wrong without it
 
 | Situation | What `claude remote-control` does | What you see |
@@ -63,7 +196,7 @@ Plus a few commands: `claude-rc-status`, `claude-rc-consolidate`, `claude-rc-der
 ## Requirements
 
 - macOS (launchd). Linux/systemd is not supported yet.
-- The **native** Claude Code install (`~/.local/bin/claude` → `~/.local/share/claude/versions/…`).
+- Fixed-folder mode: the **native** Claude Code install (`~/.local/bin/claude` → `~/.local/share/claude/versions/…`). Supervisor mode also supports Homebrew Cask and npm installs.
 - Command Line Tools (for `python3`): `xcode-select --install`.
 - The folder you want to serve must be trusted: run `claude` there once.
 - Remote Control enabled once interactively: run `claude remote-control` in a
