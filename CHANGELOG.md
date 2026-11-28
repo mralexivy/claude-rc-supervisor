@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- README rewritten (install, why, protection, limits, tests); animated overview built
+  with Remotion (`video/`, `docs/readme/demo.gif`); fixed-folder docs moved to
+  `docs/fixed-folder-mode.md`.
+
 ## 0.2.0 — 2026-11-28
 
 - New **supervisor mode**: one LaunchAgent supervises every `claude rc` /
