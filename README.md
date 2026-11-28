@@ -51,9 +51,8 @@ string; every launch is an argv list.
 ### Install, start, status, stop, uninstall
 
 ```sh
-claude-rc-keepalive supervisor install     # writes the LaunchAgent, loads it (starts it)
-# then add this line to ~/.zshenv yourself (nothing is edited for you), and open a NEW terminal:
-export PATH="$HOME/.local/share/claude-rc-keepalive/shim:$PATH"
+claude-rc-keepalive supervisor install     # loads the LaunchAgent and puts the shim first on PATH
+exec $SHELL -l                             # or open a new terminal; `which claude` must show .../shim/claude
 
 claude rc --chrome --name "Reelstrip"      # unchanged: run it in your project as always
 
@@ -66,7 +65,15 @@ claude-rc-keepalive supervisor uninstall [--purge]  # servers keep running; --pu
 ```
 
 `<project>` is the folder path, its name (`travel-app`) or the id shown by `list`.
-`install --dry-run` prints the LaunchAgent without installing. The command is also
+`install` appends a small marked block (`# >>> claude-rc-keepalive shim >>>`) to
+`~/.zshrc` and to your existing bash files (`~/.bash_profile`, `~/.bashrc`; it
+creates `~/.bash_profile` only if you have neither), once, leaving the rest of the
+file alone; `uninstall` removes exactly that block. `.zshrc` is used instead of
+`.zshenv` because macOS login shells (Homebrew's `shellenv`) would otherwise put
+`/opt/homebrew/bin` ahead of the shim. Use `install --no-shell` to skip it and put
+`~/.local/share/claude-rc-keepalive/shim` first on PATH yourself. Other shells
+(fish, ...) are not edited. `install --dry-run` prints the LaunchAgent and the
+block without changing anything. The command is also
 installed as `~/.local/share/claude-rc-keepalive/bin/claude-rc-sup`.
 
 ### What it does
@@ -132,7 +139,7 @@ folder. It **does not use the real CLI, the network, or a device**.
 
 ### Manual acceptance test (real device, ~10 min)
 
-1. `supervisor install`, add the PATH line, open a new terminal, `cd` into a project
+1. `supervisor install`, open a new terminal, `cd` into a project
    that is already trusted, run `claude rc --chrome --name "Reelstrip"`.
 2. In the Claude iPhone app open that machine and send "hi"; confirm the reply.
 3. Close the Terminal window. `claude-rc-keepalive supervisor list` should show the

@@ -818,6 +818,45 @@ def cmd_discover(args):
     return 0
 
 
+MARK_A, MARK_B = '# >>> claude-rc-keepalive shim >>>', '# <<< claude-rc-keepalive shim <<<'
+
+
+def shell_files():
+    """zsh: ~/.zshrc (runs after Homebrew's login-shell PATH setup, so the shim stays first).
+    bash: the startup files that exist; if none, ~/.bash_profile (macOS Terminal starts login shells)."""
+    bash = [HOME + '/' + f for f in ('.bash_profile', '.bashrc') if os.path.exists(HOME + '/' + f)]
+    if not bash and not os.path.exists(HOME + '/.profile'):
+        bash = [HOME + '/.bash_profile']
+    return [HOME + '/.zshrc'] + bash
+
+
+def shell_block(shim_dir):
+    q = shlex.quote(shim_dir)
+    return '%s\n[ "${PATH%%%%:*}" = %s ] || export PATH=%s:"$PATH"\n%s\n' % (MARK_A, q, q, MARK_B)
+
+
+def shell_remove(path):
+    try:
+        txt = open(path).read()
+    except OSError:
+        return False
+    a = txt.find(MARK_A)
+    b = txt.find(MARK_B)
+    if a < 0 or b < a:
+        return False
+    end = b + len(MARK_B)
+    end += 1 if txt[end:end + 1] == '\n' else 0
+    open(path, 'w').write(txt[:a] + txt[end:])
+    return True
+
+
+def shell_add(path, shim_dir):
+    shell_remove(path)   # idempotent: replaces an older block (for example after the install path changed)
+    txt = open(path).read() if os.path.exists(path) else ''
+    with open(path, 'w') as f:
+        f.write(txt + ('' if not txt or txt.endswith('\n') else '\n') + shell_block(shim_dir))
+
+
 def cmd_install(args):
     prefix = HOME + '/.local/share/claude-rc-keepalive'
     sh, lib, binn = prefix + '/shim', prefix + '/lib', prefix + '/bin'
@@ -831,6 +870,8 @@ def cmd_install(args):
     pl = HOME + '/Library/LaunchAgents/%s.plist' % LABEL
     if '--dry-run' in args:
         print('would write', pl); print(plistlib.dumps(plist).decode()); print('would install shim in', sh)
+        if '--no-shell' not in args:
+            print('would add this block to: ' + ', '.join(shell_files())); print(shell_block(sh))
         return 0
     for d in (sh, lib, binn, os.path.dirname(pl)):
         os.makedirs(d, exist_ok=True)
@@ -850,9 +891,15 @@ def cmd_install(args):
     if r.returncode:
         sys.stderr.write('launchctl bootstrap failed: %s\n' % r.stderr)
         return 1
-    print('installed %s\n\nLast step (yours): put the shim first on PATH so a normal `claude rc ...` is supervised.\n'
-          'Add to ~/.zshenv (nothing was edited for you):\n\n    export PATH="%s:$PATH"\n\n'
-          'Then open a NEW terminal. Manage with: %s/claude-rc-sup list|stop|restart|logs|uninstall' % (LABEL, sh, binn))
+    touched = []
+    if '--no-shell' not in args:
+        for f in shell_files():
+            shell_add(f, sh)
+            touched.append(f.replace(HOME, '~'))
+    print('installed %s\n\n%s\nManage with: %s/claude-rc-sup list|stop|restart|logs|uninstall' % (
+        LABEL, ('Put the shim first on PATH in: %s (a marked block; `uninstall` removes it).\n'
+                'Open a NEW terminal (or run `exec $SHELL -l`); `which claude` must show %s/claude.' % (', '.join(touched), sh))
+        if touched else 'Shell files untouched (--no-shell). Put this first on PATH yourself: %s' % sh, binn))
     return 0
 
 
@@ -867,9 +914,12 @@ def cmd_uninstall(args):
         shutil.rmtree(d, ignore_errors=True) if os.path.isdir(d) else None
         with contextlib.suppress(OSError):
             os.remove(d)
+    for f in shell_files():
+        if shell_remove(f):
+            print('removed the PATH block from', f.replace(HOME, '~'))
     if '--purge' in args:
         shutil.rmtree(SUP, ignore_errors=True); shutil.rmtree(LOGS, ignore_errors=True)
-    print('uninstalled. Running servers were left running. Remove the PATH line from ~/.zshenv. %s' %
+    print('uninstalled. Running servers were left running. %s' %
           ('State and logs purged.' if '--purge' in args else 'State kept (use --purge to delete).'))
     return 0
 

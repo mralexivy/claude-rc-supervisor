@@ -338,6 +338,33 @@ def survives_daemon_restart_and_locked_screen_properties(b):
     assert 'AbandonProcessGroup' in plist and '<key>KeepAlive</key>' in plist and 'RunAtLoad' in plist
 
 
+@case
+def shell_init_zsh_and_bash(b):
+    """install adds a marked PATH block to zsh+bash files (idempotent, content kept), the shim wins `which claude`, uninstall removes it"""
+    h = b.p('h'); os.makedirs(h + '/bin')
+    open(h + '/bin/launchctl', 'w').write('#!/bin/sh\nexit 0\n'); os.chmod(h + '/bin/launchctl', 0o755)
+    open(h + '/.zshrc', 'w').write('export KEEP_ME=1\n'); open(h + '/.bashrc', 'w').write('alias ll="ls -l"')
+    open(h + '/bin/claude', 'w').write('#!/bin/sh\necho REAL\n'); os.chmod(h + '/bin/claude', 0o755)
+    env = dict(b.env, HOME=h, PATH=h + '/bin:/usr/bin:/bin:/usr/sbin:/sbin'); env.pop('CRK_HOME'); env.pop('CRK_LOGS'); env.pop('CRK_REAL_CLAUDE')
+    run = lambda *a: subprocess.run([sys.executable, '-I', LIB] + list(a), env=env, capture_output=True, text=True)
+    for _ in (1, 2): assert run('install').returncode == 0                       # twice: must not duplicate
+    sh = h + '/.local/share/claude-rc-keepalive/shim'
+    for f in ('.zshrc', '.bashrc', '.bash_profile'):
+        txt = open(h + '/' + f).read() if os.path.exists(h + '/' + f) else ''
+        if f == '.bash_profile': assert not txt, 'must not create .bash_profile when .bashrc exists'
+        else: assert txt.count('>>> claude-rc-keepalive shim') == 1, (f, txt)
+    assert 'KEEP_ME=1' in open(h + '/.zshrc').read() and 'alias ll' in open(h + '/.bashrc').read()
+    for shell, args in (('/bin/zsh', ['-ic']), ('/bin/bash', ['-ic'])):
+        o = subprocess.run([shell] + args + ['command -v claude'], env=dict(env, ZDOTDIR=h), capture_output=True, text=True, cwd=h)
+        assert o.stdout.strip().endswith(sh + '/claude'), (shell, o.stdout, o.stderr)
+        o = subprocess.run([shell] + args + ['claude --version'], env=dict(env, ZDOTDIR=h, CRK_REAL_CLAUDE=FAKE), capture_output=True, text=True, cwd=h)
+        assert '9.9.9' in o.stdout, (shell, o.stdout, o.stderr)
+    assert run('install', '--no-shell').returncode == 0
+    run('uninstall')
+    assert open(h + '/.zshrc').read() == 'export KEEP_ME=1\n' and open(h + '/.bashrc').read() == 'alias ll="ls -l"\n'.rstrip('\n') + '\n' or 'claude-rc-keepalive' not in open(h + '/.bashrc').read()
+    assert 'claude-rc-keepalive' not in open(h + '/.zshrc').read()
+
+
 def main():
     sel = sys.argv[1] if len(sys.argv) > 1 else ''
     fails = 0
